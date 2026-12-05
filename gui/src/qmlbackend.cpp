@@ -292,6 +292,20 @@ QmlBackend::QmlBackend(Settings *settings, QmlMainWindow *window)
 {
     qt_msg_handler = qInstallMessageHandler(msg_handler);
 
+    // fork addition (control pipe v2, docs/control-pipe.md): the sign-in done in the other program's window,
+    // and what this one shows as an error, said to the other program
+    if(ControlChannel *control = ControlChannel::Instance())
+    {
+        connect(control, &ControlChannel::PeerChanged, this, &QmlBackend::controlPipeSignInChanged, Qt::QueuedConnection);
+        connect(control, &ControlChannel::SignInReceived, this, &QmlBackend::controlPipeSignInWith, Qt::QueuedConnection);
+        connect(this, &QmlBackend::error, this, [control](const QString &title, const QString &text) {
+            control->SendStage(ControlChannel::StageError, title + ": " + text);
+        });
+        connect(this, &QmlBackend::sessionError, this, [control](const QString &title, const QString &text) {
+            control->SendStage(ControlChannel::StageError, title + ": " + text);
+        });
+    }
+
     const char *uri = "org.streetpea.chiaking";
     qmlRegisterSingletonInstance(uri, 1, 0, "Chiaki", this);
     qmlRegisterUncreatableType<QmlMainWindow>(uri, 1, 0, "ChiakiWindow", {});
@@ -899,6 +913,66 @@ bool QmlBackend::controlPipe() const
     return ControlChannel::Instance() != nullptr;
 }
 
+// fork addition (control pipe v2): the other program shows PSN's sign-in page in its own window
+bool QmlBackend::controlPipeSignIn() const
+{
+    ControlChannel *control = ControlChannel::Instance();
+    return control && control->Attached() && control->PeerVersion() >= 2;
+}
+
+void QmlBackend::controlPipeAskSignIn()
+{
+    ControlChannel *control = ControlChannel::Instance();
+    if(!control)
+        return;
+    control->SendSignInUrl(QString(psnLoginUrl().toEncoded()));
+    control->SendStage(ControlChannel::StageSignIn);
+}
+
+void QmlBackend::controlPipeStage(int stage, const QString &text)
+{
+    ControlChannel *control = ControlChannel::Instance();
+    if(control && stage > 0 && stage < 256)
+        control->SendStage((uint8_t)stage, text);
+}
+
+// The same exchange as initPsnAuth(), with the redirect caught by the other program's window
+void QmlBackend::controlPipeSignInWith(const QString &url_text)
+{
+    ControlChannel *control = ControlChannel::Instance();
+    if(!control)
+        return;
+    auto fail = [this, control](const QString &message) {
+        control->SendStage(ControlChannel::StageSignInFailed, message);
+        emit controlPipeSignInDone(false, message);
+    };
+    const QUrl url(url_text);
+    if(!checkPsnRedirectURL(url))
+    {
+        fail(QString("[E] The sign-in did not come back from PSN's page."));
+        return;
+    }
+    const QString code = QUrlQuery(url).queryItemValue("code");
+    if(code.isEmpty())
+    {
+        fail(QString("[E] Invalid code from redirect url."));
+        return;
+    }
+    PSNAccountID *psnId = new PSNAccountID(settings, this);
+    connect(psnId, &PSNAccountID::AccountIDResponse, this, &QmlBackend::updatePsnHosts);
+    connect(psnId, &PSNAccountID::AccountIDError, this, [fail](const QString &, const QString &error) {
+        fail(error);
+    });
+    connect(psnId, &PSNAccountID::AccountIDResponse, this, [this, control]() {
+        qCInfo(chiakiGui) << "Control pipe: PSN sign-in done in the other program's window";
+        control->SendStage(ControlChannel::StageSignedIn);
+        emit controlPipeSignInDone(true, QString());
+    });
+    connect(psnId, &PSNAccountID::Finished, psnId, &QObject::deleteLater);
+    psnId->GetPsnAccountId(code);
+    emit psnTokenChanged();
+}
+
 void QmlBackend::psnCancel(bool stop_thread)
 {
     session->CancelPsnConnection(stop_thread);
@@ -966,6 +1040,8 @@ void QmlBackend::startSession(bool emit_session_changed)
 void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
 {
     pending_recovered_frame.storeRelaxed(0);
+    if(ControlChannel *control = ControlChannel::Instance())    // fork addition (control pipe v2)
+        control->SendStage(connect_info.auto_regist ? ControlChannel::StageLinking : ControlChannel::StageConnecting);
 
     if (autoConnect()) {
         auto_connect_mac = {};
@@ -1521,6 +1597,8 @@ void QmlBackend::finishAutoRegister(const ChiakiRegisteredHost &host)
         return;
     }
     settings->AddRegisteredHost(host);
+    if(ControlChannel *control = ControlChannel::Instance())    // fork addition (control pipe v2)
+        control->SendStage(ControlChannel::StageLinked);
     setConnectState(PsnConnectState::RegistrationFinished);
     updatePsnHosts();
 }
@@ -1574,6 +1652,8 @@ void QmlBackend::connectToHost(int index, QString nickname)
         return;
 
     if (!server.registered) {
+        if(ControlChannel *control = ControlChannel::Instance())    // fork addition (control pipe v2)
+            control->SendStage(ControlChannel::StageLinking);
         regist_dialog_server = server;
         emit registDialogRequested(server.GetHostAddr(), server.IsPS5(), server.duid);
         return;
@@ -1590,6 +1670,8 @@ void QmlBackend::connectToHost(int index, QString nickname)
             window->setWindowAdjustable(true);
             return;
         }
+        if(ControlChannel *control = ControlChannel::Instance())    // fork addition (control pipe v2)
+            control->SendStage(ControlChannel::StageWaking);
         if(nickname.isEmpty())
         {
             qCWarning(chiakiGui) << "No nickname given for registered connection, not connecting...";

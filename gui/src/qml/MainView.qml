@@ -27,7 +27,10 @@ Pane {
             found = i;
         }
         if(count !== 1)
+        {
+            Chiaki.controlPipeStage(5, String(count));     // control pipe v2: looking (none found, or several)
             return;
+        }
         root.controlPipeOpened = true;
         console.log("Control pipe: opening the one PS5 found, " + Chiaki.hosts[found].state);
         Chiaki.connectToHost(found, Chiaki.hosts[found].name);

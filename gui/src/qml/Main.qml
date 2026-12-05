@@ -16,6 +16,7 @@ Item {
     // link is made in this run, the freshly linked PS5 is opened once more by itself (only once).
     property bool controlPipeRelinked: false
     function controlPipeLinked() {
+        Chiaki.controlPipeStage(8, "");     // fork addition (control pipe v2): linked
         if(Chiaki.controlPipe && !controlPipeRelinked)
         {
             controlPipeRelinked = true;

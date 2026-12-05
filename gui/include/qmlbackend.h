@@ -89,6 +89,8 @@ class QmlBackend : public QObject
     Q_PROPERTY(bool autoConnect READ autoConnect NOTIFY autoConnectChanged)
     // fork addition: true when another program started this one with --control-pipe (docs/control-pipe.md)
     Q_PROPERTY(bool controlPipe READ controlPipe CONSTANT)
+    // fork addition (control pipe v2): the program that started this one signs in to PSN in its own window
+    Q_PROPERTY(bool controlPipeSignIn READ controlPipeSignIn NOTIFY controlPipeSignInChanged)
     Q_PROPERTY(PsnConnectState connectState READ connectState WRITE setConnectState NOTIFY connectStateChanged)
     Q_PROPERTY(QVariantList currentControllerMapping READ currentControllerMapping NOTIFY currentControllerMappingChanged)
     Q_PROPERTY(QString currentControllerType READ currentControllerType NOTIFY currentControllerTypeChanged)
@@ -156,6 +158,7 @@ public:
 
     bool autoConnect() const;
     bool controlPipe() const;
+    bool controlPipeSignIn() const;
 
     void psnConnector();
 
@@ -201,6 +204,9 @@ public:
     Q_INVOKABLE void stopAutoConnect();
     Q_INVOKABLE void setConsolePin(int index, QString console_pin);
     Q_INVOKABLE QString openPsnLink();
+    // fork addition (control pipe v2, docs/control-pipe.md)
+    Q_INVOKABLE void controlPipeAskSignIn();
+    Q_INVOKABLE void controlPipeStage(int stage, const QString &text);
     Q_INVOKABLE QString openPlaceboOptionsLink();
     Q_INVOKABLE void initPsnAuth(const QUrl &url, const QJSValue &callback);
     Q_INVOKABLE void psnCancel(bool stop_thread);
@@ -253,6 +259,9 @@ signals:
     void registDialogRequested(const QString &host, bool ps5, const QString &duid);
     void psnLoginAccountIdDone(const QString &accountId);
     void psnLoginAccountIdError(const QString &error);
+    // fork addition (control pipe v2)
+    void controlPipeSignInChanged();
+    void controlPipeSignInDone(bool ok, const QString &message);
 
 private:
     struct DisplayServer {
@@ -273,6 +282,7 @@ private:
     };
 
     DisplayServer displayServerAt(int index) const;
+    void controlPipeSignInWith(const QString &url);   // fork addition (control pipe v2)
     bool sendWakeup(const DisplayServer &server);
     bool sendWakeup(const QString &host, const QByteArray &regist_key, bool ps5);
     void updateControllers();

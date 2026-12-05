@@ -37,11 +37,31 @@ DialogView {
     }
     StackView.onActivated: {
         Chiaki.settings.remotePlayAsk = true;
-        nativeTokenForm.visible = true;
+        nativeTokenForm.visible = !pipePane.visible;
         nativeTokenForm.forceActiveFocus(Qt.TabFocusReason);
         if(Qt.platform.os == "linux" || Qt.platform.os == "osx")
             extBrowserButton.clicked();
     }
+    // fork addition (control pipe v2, docs/control-pipe.md): started by a program that shows PSN's sign-in page
+    // in its own window, the player signs in there and the redirect comes back over the pipe: no external
+    // browser and no address to copy. "Sign in another way" brings back the usual form.
+    property int pipeWaits: 0
+    function noWebView() {
+        if(Chiaki.controlPipe)
+            pipeWaitTimer.start();
+        else
+            extBrowserButton.clicked();
+    }
+    function usePipeSignIn() {
+        nativeTokenForm.visible = false;
+        psnTokenToolbar.visible = false;
+        linkgrid.visible = false;
+        dialog.buttonVisible = false;
+        pipeStatus.text = "";
+        pipePane.visible = true;
+        Chiaki.controlPipeAskSignIn();
+    }
+
     function close() {
         if(webView.web)
         {
@@ -285,7 +305,7 @@ DialogView {
                         web.anchors.fill = webView;
                     } catch (error) {
                         console.error('Create webengine view failed with error:' + error);
-                        extBrowserButton.clicked();
+                        dialog.noWebView();     // fork addition (control pipe v2)
                     }
                 }
             }
@@ -332,6 +352,8 @@ DialogView {
                 text: qsTr("Redirect URL from Web Browser")
             }
 
+            RowLayout {     // fork addition (fix): the button beside the field, not inside it, takes clicks
+                spacing: 10
             TextField {
                 id: url
                 echoMode: Chiaki.settings.streamerMode ? TextInput.Password : TextInput.Normal
@@ -350,14 +372,10 @@ DialogView {
                 }
                 KeyNavigation.down: url
                 KeyNavigation.right: pasteUrl
+            }
                 C.Button {
                     id: pasteUrl
                     text: qsTr("Click to Paste URL")
-                    anchors {
-                        left: parent.right
-                        verticalCenter: parent.verticalCenter
-                        leftMargin: 10
-                    }
                     onClicked: url.paste()
                     KeyNavigation.priority: KeyNavigation.BeforeItem
                     KeyNavigation.left: url
@@ -369,6 +387,73 @@ DialogView {
                     }
                     KeyNavigation.down: pasteUrl
                 }
+            }
+        }
+
+        // fork addition (control pipe v2)
+        ColumnLayout {
+            id: pipePane
+            visible: false
+            anchors {
+                top: parent.top
+                horizontalCenter: parent.horizontalCenter
+                topMargin: 80
+            }
+            spacing: 24
+            Label {
+                Layout.alignment: Qt.AlignHCenter
+                Layout.maximumWidth: 700
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.WordWrap
+                font.pixelSize: 24
+                text: qsTr("Sign in to PlayStation in the window that started this one.")
+            }
+            Label {
+                id: pipeStatus
+                Layout.alignment: Qt.AlignHCenter
+                Layout.maximumWidth: 700
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.WordWrap
+                visible: text.length > 0
+            }
+            C.Button {
+                Layout.alignment: Qt.AlignHCenter
+                text: qsTr("Sign in another way")
+                onClicked: {
+                    pipePane.visible = false;
+                    extBrowserButton.clicked();
+                }
+            }
+        }
+        Timer {
+            id: pipeWaitTimer
+            interval: 200
+            repeat: true
+            onTriggered: {
+                if(Chiaki.controlPipeSignIn)
+                {
+                    stop();
+                    dialog.usePipeSignIn();
+                }
+                else if(++dialog.pipeWaits >= 15)
+                {
+                    stop();
+                    extBrowserButton.clicked();
+                }
+            }
+        }
+        Connections {
+            target: Chiaki
+            function onControlPipeSignInDone(ok, message) {
+                if(!pipePane.visible)
+                    return;
+                if(ok)
+                {
+                    Chiaki.settings.remotePlayAsk = false;
+                    root.showMainView();
+                }
+                else
+                    pipeStatus.text = message;
             }
         }
 

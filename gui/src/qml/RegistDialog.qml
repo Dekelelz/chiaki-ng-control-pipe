@@ -78,12 +78,14 @@ DialogView {
                 visible: accountId.visible
             }
 
+            RowLayout {     // fork addition (fix, as upstream PR #935): buttons beside the field take clicks
+                visible: !ps4_7.checked
+                spacing: 10
             C.TextField {
                 id: accountId
-                visible: !ps4_7.checked
                 echoMode: Chiaki.settings.streamerMode ? TextInput.Password : TextInput.Normal
                 placeholderText: qsTr("base64")
-                Layout.preferredWidth: 400 - loginButton.width - 10
+                Layout.preferredWidth: loginButton.visible ? 400 - loginButton.width - 10 : 400
                 KeyNavigation.priority: {
                     if(readOnly)
                         KeyNavigation.BeforeItem
@@ -93,14 +95,10 @@ DialogView {
                 KeyNavigation.up: hostField
                 KeyNavigation.right: loginButton
                 KeyNavigation.down: pin
+            }
 
                 C.Button {
                     id: loginButton
-                    anchors {
-                        left: parent.right
-                        verticalCenter: parent.verticalCenter
-                        leftMargin: 10
-                    }
                     topPadding: 18
                     bottomPadding: 18
                     text: qsTr("PSN Login")
@@ -115,11 +113,6 @@ DialogView {
                 }
                 C.Button {
                     id: lookupButton
-                    anchors {
-                        left: loginButton.right
-                        verticalCenter: parent.verticalCenter
-                        leftMargin: 10
-                    }
                     topPadding: 18
                     bottomPadding: 18
                     text: qsTr("Public Lookup")

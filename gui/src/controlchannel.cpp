@@ -22,6 +22,7 @@ enum : uint8_t
 	MSG_HELLO = 0x01,     // u8 version
 	MSG_STATE = 0x02,     // u16 buttons, u8 l2, u8 r2, i16 lx, i16 ly, i16 rx, i16 ry
 	MSG_BYE = 0x03,       // let go of everything
+	MSG_SIGNIN = 0x04,    // version 2: u8 part, u8 parts, then that part of PSN's redirect address
 	// to the other program
 	EVT_HELLO = 0x81,     // u8 version
 	EVT_STREAM = 0x82,    // u8 on, u8 reason, utf-8 text
@@ -29,8 +30,13 @@ enum : uint8_t
 	EVT_TRIGGERS = 0x84,  // u8 type_left, u8 type_right, 10 bytes left, 10 bytes right
 	EVT_HAPTICS = 0x85,   // u8 level (not sent yet)
 	EVT_BLOCKED = 0x86,   // u8 on
-	EVT_PIN = 0x87        // nothing
+	EVT_PIN = 0x87,       // nothing
+	EVT_STAGE = 0x88,     // version 2: u8 stage, utf-8 text
+	EVT_SIGNIN_URL = 0x89 // version 2: u8 part, u8 parts, then that part of the PSN sign-in address
 };
+
+static const int SIGNIN_PART = 200;
+static const int SIGNIN_MAX_PARTS = 16;
 
 static ControlChannel *g_instance = nullptr;
 
@@ -142,7 +148,39 @@ void ControlChannel::HandleMessage(uint8_t type, const uint8_t *payload, size_t 
 	switch(type)
 	{
 		case MSG_HELLO:
+			peer_version.store(size >= 1 ? payload[0] : 1);
+			signin_parts.clear();
+			signin_next = 0;
 			attached.store(true);
+			emit PeerChanged();
+			TellAgain();
+			break;
+		case MSG_SIGNIN:
+			// parts in order, 0 first; anything else starts over
+			if(size >= 2 && attached.load())
+			{
+				const int index = payload[0], count = payload[1];
+				if(index == 0)
+				{
+					signin_parts.clear();
+					signin_next = 0;
+				}
+				if(count < 1 || count > SIGNIN_MAX_PARTS || index != signin_next || index >= count)
+				{
+					signin_parts.clear();
+					signin_next = 0;
+					break;
+				}
+				signin_parts.append((const char *)payload + 2, (int)(size - 2));
+				signin_next = index + 1;
+				if(signin_next == count)
+				{
+					const QString url = QString::fromUtf8(signin_parts);
+					signin_parts.clear();
+					signin_next = 0;
+					emit SignInReceived(url);
+				}
+			}
 			break;
 		case MSG_STATE:
 			if(size >= 12 && attached.load())
@@ -194,6 +232,84 @@ void ControlChannel::SendBlocked(bool blocked)
 void ControlChannel::SendPinRequest()
 {
 	Write(EVT_PIN, nullptr, 0);
+}
+
+void ControlChannel::SendStage(uint8_t stage, const QString &text)
+{
+	const QByteArray t = text.toUtf8().left(200);
+	{
+		QMutexLocker locker(&stage_mutex);
+		if(stage == StageWindow)
+		{
+			if(window_shown)
+				return;
+			window_shown = true;
+		}
+		else
+		{
+			if(stage == last_stage && t == last_stage_text)
+				return;
+			last_stage = stage;
+			last_stage_text = t;
+		}
+	}
+	QByteArray p;
+	p.append((char)stage);
+	p.append(t);
+	Write(EVT_STAGE, (const uint8_t *)p.constData(), (size_t)p.size());
+}
+
+void ControlChannel::SendSignInUrl(const QString &url)
+{
+	const QByteArray u = url.toUtf8();
+	{
+		QMutexLocker locker(&stage_mutex);
+		signin_url = u;
+	}
+	WriteSignInUrl(u);
+}
+
+void ControlChannel::WriteSignInUrl(const QByteArray &u)
+{
+	const int count = (int)((u.size() + SIGNIN_PART - 1) / SIGNIN_PART);
+	if(count < 1 || count > SIGNIN_MAX_PARTS)
+		return;
+	for(int i = 0; i < count; i++)
+	{
+		QByteArray p;
+		p.append((char)i);
+		p.append((char)count);
+		p.append(u.mid(i * SIGNIN_PART, SIGNIN_PART));
+		Write(EVT_SIGNIN_URL, (const uint8_t *)p.constData(), (size_t)p.size());
+	}
+}
+
+// The other program has just said hello: what it may have missed, said again
+void ControlChannel::TellAgain()
+{
+	bool shown;
+	int stage;
+	QByteArray text, url;
+	{
+		QMutexLocker locker(&stage_mutex);
+		shown = window_shown;
+		stage = last_stage;
+		text = last_stage_text;
+		url = signin_url;
+	}
+	if(shown)
+	{
+		const uint8_t p[1] = { (uint8_t)StageWindow };
+		Write(EVT_STAGE, p, 1);
+	}
+	if(stage < 0)
+		return;
+	if(stage == StageSignIn)
+		WriteSignInUrl(url);
+	QByteArray p;
+	p.append((char)stage);
+	p.append(text);
+	Write(EVT_STAGE, (const uint8_t *)p.constData(), (size_t)p.size());
 }
 
 #ifdef _WIN32
@@ -300,6 +416,8 @@ void ControlChannel::Run()
 		CloseHandle(h);
 		// the other program is gone: nothing stays held
 		attached.store(false);
+		peer_version.store(0);
+		emit PeerChanged();
 		SetState(nullptr);
 	}
 }

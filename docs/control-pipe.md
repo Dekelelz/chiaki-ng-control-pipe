@@ -37,9 +37,10 @@ of payload. Numbers are little endian. A side that meets a type it doesn't know 
 
 | Type | Name | Payload |
 |---|---|---|
-| `0x01` | HELLO | `u8 version` (this document is version 1). Send it first; state is ignored until it arrives. |
+| `0x01` | HELLO | `u8 version` (this document is version 2). Send it first; state is ignored until it arrives. |
 | `0x02` | STATE | `u16 buttons, u8 l2, u8 r2, i16 left_x, i16 left_y, i16 right_x, i16 right_y` (12 bytes) |
 | `0x03` | BYE | none. Lets go of everything; the connection may stay open. |
+| `0x04` | SIGNIN | Version 2. `u8 part, u8 parts`, then up to 200 bytes: one part of the address PSN's sign-in page redirected to (it starts with `https://remoteplay.dl.playstation.net/remoteplay/redirect`). Parts in order from 0; a part out of order throws the parts so far away. |
 
 **Buttons** use the common XInput bit layout, with the two bits that layout leaves free used for
 the two buttons only a PlayStation controller has:
@@ -74,6 +75,27 @@ Send a STATE when something changes, and again a few times a second while nothin
 | `0x85` | HAPTICS | `u8 level`. Reserved; not sent yet. |
 | `0x86` | BLOCKED | `u8 on`. 1 while this program holds all input back (its own menu is open), 0 when input passes again. Also sent once right after each STREAM with on = 1, with the state at that moment. |
 | `0x87` | PIN | none. The console asks for its login PIN. |
+| `0x88` | STAGE | Version 2. `u8 stage`, then UTF-8 text (up to 200 bytes). Sent once per change; the last one, and WINDOW if it was sent, again after every HELLO. |
+| `0x89` | SIGNIN_URL | Version 2. `u8 part, u8 parts`, then up to 200 bytes: one part of the PSN sign-in address. Sent just before STAGE 2, and again with it after a HELLO. |
+
+**Stages:** 1 WINDOW (the window has shown its first picture, with either way of drawing), 2 SIGNIN
+(PSN sign-in is needed: show the address from SIGNIN_URL), 3 SIGNED_IN, 4 SIGNIN_FAILED (text: why),
+5 LOOKING (the console list is showing and no PS5 was opened by itself; text: how many PS5s were found
+awake or in rest mode, `0` or `2` and up), 6 WAKING, 7 LINKING, 8 LINKED, 9 CONNECTING, 10 ERROR (text:
+the title and text this program showed). A program that doesn't know a stage number can ignore it.
+
+## Version 2: the sign-in in the other program's window
+
+When the other program says version 2 or higher in its HELLO, and this program has no web view of its
+own for PSN's sign-in page (the Windows builds), the PSN sign-in screen doesn't open the external
+browser and shows no address to copy. It sends SIGNIN_URL and STAGE 2 instead, and says "Sign in to
+PlayStation in the window that started this one." The other program shows that address in its own
+window; the person signs in there, on PSN's own page, and the other program sends the address PSN
+redirected to back in SIGNIN. This program then does what it does with a pasted address: it exchanges
+the code for its PSN tokens itself, sends STAGE 3 or 4, and on success goes on to the console list.
+Neither the person's password nor the tokens ever pass through the pipe; only the one-time redirect.
+"Sign in another way" on that screen brings back the usual external-browser form. If the other program
+hasn't said hello within 3 seconds, the usual form is shown as before.
 
 ## What it does not do
 
@@ -113,10 +135,17 @@ One change in this fork applies with or without the pipe: when the console answe
 is already in use, this program reports that at once and does not ask again. (Other failures before
 the first connection are retried as before.)
 
+Two fixes apply with or without the pipe: the `PSN Login` and `Public Lookup` buttons of the console
+registration screen, and `Click to Paste URL` on the PSN sign-in screen, sat inside their text field and
+outside its bounds, where Qt (6.12, the Windows builds) delivers no clicks: they lit up but did nothing.
+They now sit beside the field. The registration screen's change is the one in the official project's
+pull request #935.
+
 ## Licence
 
 Like the rest of chiaki-ng: AGPL-3.0-only with the OpenSSL exception (`COPYING`). The code of this
 addition is in `gui/include/controlchannel.h` and `gui/src/controlchannel.cpp`, with small hooks
 in `gui/src/main.cpp`, `gui/src/streamsession.cpp`, `gui/include/streamsession.h`,
-`gui/src/qmlbackend.cpp`, `gui/include/qmlbackend.h` and `gui/src/qml/MainView.qml`, each marked
+`gui/src/qmlbackend.cpp`, `gui/include/qmlbackend.h`, `gui/src/qmlmainwindow.cpp`, `gui/src/qml/Main.qml`,
+`gui/src/qml/MainView.qml`, `gui/src/qml/PSNTokenDialog.qml` and `gui/src/qml/RegistDialog.qml`, each marked
 "fork addition".

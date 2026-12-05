@@ -13,6 +13,7 @@
 
 #include <chiaki/controller.h>
 
+#include <QByteArray>
 #include <QObject>
 #include <QMutex>
 #include <QString>
@@ -26,7 +27,22 @@ class ControlChannel : public QObject
 	Q_OBJECT
 
 	public:
-		static const uint8_t PROTOCOL_VERSION = 1;
+		static const uint8_t PROTOCOL_VERSION = 2;
+
+		// Version 2: where this program is, for the other program to guide the player (docs/control-pipe.md)
+		enum Stage : uint8_t
+		{
+			StageWindow = 1,        // the window has shown its first picture
+			StageSignIn = 2,        // PSN sign-in needed; the sign-in address was sent just before
+			StageSignedIn = 3,
+			StageSignInFailed = 4,  // text: why
+			StageLooking = 5,       // the console list; text: how many PS5s were found ("0", "2", ...)
+			StageWaking = 6,
+			StageLinking = 7,
+			StageLinked = 8,
+			StageConnecting = 9,
+			StageError = 10         // text: what this program showed
+		};
 
 		// The one channel of this process, or nullptr when --control-pipe was not given.
 		static ControlChannel *Instance();
@@ -39,6 +55,8 @@ class ControlChannel : public QObject
 		// The state the other program holds right now; idle while nothing is connected.
 		ChiakiControllerState State();
 		bool Attached() const { return attached.load(); }
+		// The version the other program said in its HELLO; 0 while nothing is attached.
+		uint8_t PeerVersion() const { return peer_version.load(); }
 
 		// Reports to the other program. Safe from any thread; dropped while nothing is connected.
 		void SendStream(bool on, uint8_t reason, const QString &reason_str);
@@ -46,11 +64,20 @@ class ControlChannel : public QObject
 		void SendTriggers(uint8_t type_left, const uint8_t *left, uint8_t type_right, const uint8_t *right);
 		void SendBlocked(bool blocked);
 		void SendPinRequest();
+		// Version 2. A stage is sent once per change, and the last one again when the other program
+		// (re)attaches. The sign-in address goes in parts of up to 200 bytes.
+		void SendStage(uint8_t stage, const QString &text = QString());
+		void SendSignInUrl(const QString &url);
 
 	signals:
 		// The state changed (or the other program left). Emitted from the channel's own thread:
 		// connect with Qt::QueuedConnection.
 		void StateChanged();
+		// The other program said hello or left (PeerVersion() changed). From the channel's own thread.
+		void PeerChanged();
+		// Version 2: the other program's window caught PSN's redirect after the player signed in there.
+		// From the channel's own thread: connect with Qt::QueuedConnection.
+		void SignInReceived(const QString &url);
 
 	private:
 		explicit ControlChannel(const QString &pipe_name);
@@ -58,11 +85,21 @@ class ControlChannel : public QObject
 		void SetState(const ChiakiControllerState *new_state);
 		void HandleMessage(uint8_t type, const uint8_t *payload, size_t size);
 		bool Write(uint8_t type, const uint8_t *payload, size_t size);
+		void WriteSignInUrl(const QByteArray &url);
+		void TellAgain();
 
 		QString name;
 		QMutex state_mutex;
 		ChiakiControllerState state;
 		std::atomic<bool> attached{false};
+		std::atomic<uint8_t> peer_version{0};
+		QByteArray signin_parts;     // the channel's thread only
+		int signin_next = 0;
+		QMutex stage_mutex;          // guards the four below
+		int last_stage = -1;
+		QByteArray last_stage_text;
+		bool window_shown = false;
+		QByteArray signin_url;
 		std::atomic<bool> stop{false};
 		std::thread thread;
 

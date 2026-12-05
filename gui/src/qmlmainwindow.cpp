@@ -68,6 +68,18 @@ extern "C" {
 
 Q_LOGGING_CATEGORY(chiakiGui, "chiaki.gui", QtInfoMsg);
 
+// fork addition (control pipe v2, docs/control-pipe.md): the other program is told once that this window
+// has shown a picture (with Vulkan or OpenGL), so it can tell a window that never draws from a slow start
+#include <controlchannel.h>
+static std::atomic<bool> control_first_frame_told{false};
+static void TellFirstFrame()
+{
+    if(control_first_frame_told.exchange(true))
+        return;
+    if(ControlChannel *control = ControlChannel::Instance())
+        control->SendStage(ControlChannel::StageWindow);
+}
+
 class TimedMutexLocker
 {
 public:
@@ -5758,6 +5770,7 @@ void QmlMainWindow::processDeferredSwapTask(qint64 submit_begin_us,
             qCWarning(chiakiGui) << "Failed to submit Placebo frame on deferred thread!";
         else {
             confirmVulkanStartup();
+                    TellFirstFrame();   // fork addition (control pipe v2)
             const qint64 submit_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
             logLatencyStats("pl_swapchain_submit_frame", submit_us - submit_call_begin_us);
             CHIAKI_NOISY_DEBUG().nospace()
@@ -7152,6 +7165,7 @@ void QmlMainWindow::render()
                     qCWarning(chiakiGui) << "Failed to submit Placebo frame!";
                 else {
                     confirmVulkanStartup();
+                    TellFirstFrame();   // fork addition (control pipe v2)
                     submit_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
             logLatencyStats("pl_swapchain_submit_frame", submit_us - submit_begin_us);
             CHIAKI_NOISY_DEBUG().nospace()
