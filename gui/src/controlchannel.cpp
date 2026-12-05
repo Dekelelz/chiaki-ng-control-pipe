@@ -247,7 +247,8 @@ void ControlChannel::SendStage(uint8_t stage, const QString &text)
 		}
 		else
 		{
-			if(stage == last_stage && t == last_stage_text)
+			// the outcome of a sign-in is said every time: the other program waits for it
+			if(stage == last_stage && t == last_stage_text && stage != StageSignedIn && stage != StageSignInFailed)
 				return;
 			last_stage = stage;
 			last_stage_text = t;
