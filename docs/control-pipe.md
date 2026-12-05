@@ -37,7 +37,7 @@ of payload. Numbers are little endian. A side that meets a type it doesn't know 
 
 | Type | Name | Payload |
 |---|---|---|
-| `0x01` | HELLO | `u8 version` (this document is version 2). Send it first; state is ignored until it arrives. |
+| `0x01` | HELLO | `u8 version` (this document is version 3). Send it first; state is ignored until it arrives. |
 | `0x02` | STATE | `u16 buttons, u8 l2, u8 r2, i16 left_x, i16 left_y, i16 right_x, i16 right_y` (12 bytes) |
 | `0x03` | BYE | none. Lets go of everything; the connection may stay open. |
 | `0x04` | SIGNIN | Version 2. `u8 part, u8 parts`, then up to 200 bytes: one part of the address PSN's sign-in page redirected to (it starts with `https://remoteplay.dl.playstation.net/remoteplay/redirect`). Parts in order from 0; a part out of order throws the parts so far away. |
@@ -77,6 +77,8 @@ Send a STATE when something changes, and again a few times a second while nothin
 | `0x87` | PIN | none. The console asks for its login PIN. |
 | `0x88` | STAGE | Version 2. `u8 stage`, then UTF-8 text (up to 200 bytes). Sent once per change; the last one, and WINDOW if it was sent, again after every HELLO. |
 | `0x89` | SIGNIN_URL | Version 2. `u8 part, u8 parts`, then up to 200 bytes: one part of the PSN sign-in address. Sent just before STAGE 2, and again with it after a HELLO. |
+| `0x8A` | RENDERER | Version 3. `u8 way` (1 = Vulkan, 2 = OpenGL), `u8 chose` (0 = OpenGL was asked for or is the saved setting, 1 = this program chose OpenGL by itself for this run only, 2 = it chose OpenGL by itself and saved it; see below). Sent once the window knows how it draws, which is before its first picture, and again after every HELLO. |
+| `0x8B` | RENDERER_LOST | Version 3, and only to a program whose HELLO said version 3 or more. UTF-8 text (up to 200 bytes): why Vulkan stopped working. This program closes after it and starts no copy of itself; see below. |
 
 **Stages:** 1 WINDOW (the window has shown its first picture, with either way of drawing), 2 SIGNIN
 (PSN sign-in is needed: show the address from SIGNIN_URL), 3 SIGNED_IN, 4 SIGNIN_FAILED (text: why, with
@@ -97,6 +99,36 @@ the code for its PSN tokens itself, sends STAGE 3 or 4, and on success goes on t
 Neither the person's password nor the tokens ever pass through the pipe; only the one-time redirect.
 "Sign in another way" on that screen brings back the usual external-browser form. If the other program
 hasn't said hello within 3 seconds, the usual form is shown as before.
+
+## Version 3: the way of drawing
+
+chiaki-ng draws with Vulkan, or with OpenGL after `--opengl` (which means "from now on": it is saved in
+this program's settings) or after the player chose it under Settings > Video > Renderer Backend. It also
+chooses OpenGL by itself when Vulkan can't start, and keeps OpenGL when the last start closed while it
+was starting Vulkan. The other program's player never sees those settings, so:
+
+- RENDERER tells the other program how the window draws in this run, and whether this program chose
+  OpenGL by itself. It is sent as soon as the window knows, also when the window then shows nothing.
+  `chose` is 1 when Vulkan could not start (no driver, no device): the saved setting is still Vulkan,
+  and the next start tries it again. It is 2 when the last start closed while it was starting Vulkan:
+  then OpenGL is saved, and stays until Vulkan is asked for again (next point). Any other value should
+  be read as 0.
+- Started with `--control-pipe`, without `--opengl`, and with the environment variable
+  `CHIAKI_CONTROL_PIPE_RENDERER=vulkan`, this program puts its renderer setting back to Vulkan before the
+  window starts: the way back from `--opengl`. It is an environment variable and not an option so that
+  the same start also works with a build that doesn't know it (an unknown option would stop the start).
+  The mark of a start that closed while starting Vulkan is not touched, so after such a start the
+  window still chooses OpenGL by itself, and says so in RENDERER.
+- When Vulkan stops working while the window is open (the device is lost, or the picture can't be put
+  on the window for three seconds), chiaki-ng closes and starts a copy of itself that draws with OpenGL
+  for that run. A copy is a process the other program did not start, and a pipe that checks who
+  connects turns it away: a window that nobody can use. So when the other program's HELLO said version
+  3 or more, this program sends RENDERER_LOST with the reason, ends the stream and closes without
+  starting a copy. The other program starts it again, with `--opengl` if it wants what the copy would
+  have done. With no other program attached, or an older one, the copy is started as before.
+- Started with `--control-pipe`, the window doesn't show its "Renderer Fallback" dialog when it chose
+  OpenGL by itself. RENDERER says the same, the reason is in the log, and the dialog's advice (Settings >
+  Video) is not for a player whose other program decides the way of drawing at every start.
 
 ## What it does not do
 

@@ -27,7 +27,7 @@ class ControlChannel : public QObject
 	Q_OBJECT
 
 	public:
-		static const uint8_t PROTOCOL_VERSION = 2;
+		static const uint8_t PROTOCOL_VERSION = 3;
 
 		// Version 2: where this program is, for the other program to guide the player (docs/control-pipe.md)
 		enum Stage : uint8_t
@@ -68,6 +68,17 @@ class ControlChannel : public QObject
 		// (re)attaches. The sign-in address goes in parts of up to 200 bytes.
 		void SendStage(uint8_t stage, const QString &text = QString());
 		void SendSignInUrl(const QString &url);
+		// Version 3. How this program's window draws, and whether it chose OpenGL by itself: 0 = no (it was
+		// asked for, or it is the saved setting), 1 = yes, for this run only (Vulkan could not start; the
+		// saved setting is still Vulkan), 2 = yes, and it is saved (the last start closed while starting
+		// Vulkan). Said once the window knows, and again when the other program (re)attaches.
+		void SendRenderer(bool opengl, int chose);
+		// Version 3. Vulkan stopped working while the window was open. Without a control pipe this program
+		// then starts a copy of itself that draws with OpenGL. A copy is a process the other program did
+		// not start, and a pipe that checks who connects turns it away: a window nobody can use. So a peer
+		// that said version 3 or more is told why, and starts the next one itself. Returns false when
+		// nobody was told (no peer, an older one, or the pipe is gone): the caller starts the copy as before.
+		bool SendRendererLost(const QString &reason);
 
 	signals:
 		// The state changed (or the other program left). Emitted from the channel's own thread:
@@ -95,11 +106,13 @@ class ControlChannel : public QObject
 		std::atomic<uint8_t> peer_version{0};
 		QByteArray signin_parts;     // the channel's thread only
 		int signin_next = 0;
-		QMutex stage_mutex;          // guards the four below
+		QMutex stage_mutex;          // guards the six below
 		int last_stage = -1;
 		QByteArray last_stage_text;
 		bool window_shown = false;
 		QByteArray signin_url;
+		uint8_t renderer_way = 0;    // 0 until the window knows, then 1 Vulkan or 2 OpenGL
+		uint8_t renderer_chose = 0;  // see SendRenderer
 		std::atomic<bool> stop{false};
 		std::thread thread;
 

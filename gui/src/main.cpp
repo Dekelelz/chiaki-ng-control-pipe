@@ -237,6 +237,20 @@ int real_main(int argc, char *argv[])
 		active_settings->SetVulkanStartupPending(false);
 		active_settings->Sync();
 	}
+	// fork addition (docs/control-pipe.md): the way back from --opengl for the program on the control pipe,
+	// whose player never sees this window's settings. An environment variable and not an option, so a
+	// start that sets it also works with a build that doesn't know it. The mark of a start that closed
+	// while starting Vulkan is left alone: after such a start the window still chooses OpenGL by itself,
+	// and says so on the pipe.
+	else if(parser.isSet(control_pipe_option) && qEnvironmentVariable("CHIAKI_CONTROL_PIPE_RENDERER") == QLatin1String("vulkan"))
+	{
+		Settings *active_settings = use_alt_settings ? &alt_settings : &settings;
+		if(active_settings->GetRenderBackend() != RenderBackend::Vulkan)
+		{
+			active_settings->SetRenderBackend(RenderBackend::Vulkan);
+			active_settings->Sync();
+		}
+	}
 
 	if(args.length() == 0)
 		return RunMain(app, use_alt_settings ? &alt_settings : &settings, exit_app_on_stream_exit);

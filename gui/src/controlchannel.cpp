@@ -32,7 +32,9 @@ enum : uint8_t
 	EVT_BLOCKED = 0x86,   // u8 on
 	EVT_PIN = 0x87,       // nothing
 	EVT_STAGE = 0x88,     // version 2: u8 stage, utf-8 text
-	EVT_SIGNIN_URL = 0x89 // version 2: u8 part, u8 parts, then that part of the PSN sign-in address
+	EVT_SIGNIN_URL = 0x89, // version 2: u8 part, u8 parts, then that part of the PSN sign-in address
+	EVT_RENDERER = 0x8A,   // version 3: u8 way of drawing (1 Vulkan, 2 OpenGL), u8 chosen by this program itself (0 no, 1 for this run, 2 and saved)
+	EVT_RENDERER_LOST = 0x8B // version 3: utf-8 text, why Vulkan stopped working; this program closes after it
 };
 
 static const int SIGNIN_PART = 200;
@@ -270,6 +272,25 @@ void ControlChannel::SendSignInUrl(const QString &url)
 	WriteSignInUrl(u);
 }
 
+void ControlChannel::SendRenderer(bool opengl, int chose)
+{
+	const uint8_t p[2] = { (uint8_t)(opengl ? 2 : 1), (uint8_t)((chose == 1 || chose == 2) ? chose : 0) };
+	{
+		QMutexLocker locker(&stage_mutex);
+		renderer_way = p[0];
+		renderer_chose = p[1];
+	}
+	Write(EVT_RENDERER, p, sizeof(p));
+}
+
+bool ControlChannel::SendRendererLost(const QString &reason)
+{
+	if(PeerVersion() < 3)
+		return false;
+	const QByteArray t = reason.toUtf8().left(200);
+	return Write(EVT_RENDERER_LOST, (const uint8_t *)t.constData(), (size_t)t.size());
+}
+
 void ControlChannel::WriteSignInUrl(const QByteArray &u)
 {
 	const int count = (int)((u.size() + SIGNIN_PART - 1) / SIGNIN_PART);
@@ -290,6 +311,7 @@ void ControlChannel::TellAgain()
 {
 	bool shown;
 	int stage;
+	uint8_t drawn[2];
 	QByteArray text, url;
 	{
 		QMutexLocker locker(&stage_mutex);
@@ -297,7 +319,11 @@ void ControlChannel::TellAgain()
 		stage = last_stage;
 		text = last_stage_text;
 		url = signin_url;
+		drawn[0] = renderer_way;
+		drawn[1] = renderer_chose;
 	}
+	if(drawn[0])
+		Write(EVT_RENDERER, drawn, sizeof(drawn));
 	if(shown)
 	{
 		const uint8_t p[1] = { (uint8_t)StageWindow };

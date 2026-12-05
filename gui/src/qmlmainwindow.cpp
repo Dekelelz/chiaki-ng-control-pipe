@@ -2919,8 +2919,13 @@ void QmlMainWindow::show()
     if (!pending_renderer_fallback_reason.isEmpty()) {
         const QString reason = pending_renderer_fallback_reason;
         pending_renderer_fallback_reason.clear();
-        QMetaObject::invokeMethod(quick_item, "showRendererFallbackDialog",
-                                  Q_ARG(QVariant, QVariant::fromValue(reason)));
+        // fork addition (control pipe version 3, docs/control-pipe.md): with a control pipe the other
+        // program was told (RENDERER) and tells its player in its own words. This dialog would send that
+        // player to Settings > Video, which the other program decides at every start, and on a PC where
+        // Vulkan never starts it would come up at every start. The reason is in the log either way.
+        if (!ControlChannel::Instance())
+            QMetaObject::invokeMethod(quick_item, "showRendererFallbackDialog",
+                                      Q_ARG(QVariant, QVariant::fromValue(reason)));
     }
     auto screen_size = QGuiApplication::primaryScreen()->availableSize();
     resize(screen_size);
@@ -5110,6 +5115,14 @@ vulkan_setup_done:
     }
 
 renderer_backend_ready:
+    // fork addition (control pipe version 3, docs/control-pipe.md): the other program is told how this
+    // window draws and whether it chose OpenGL by itself, so it need not guess from what it asked for.
+    // A fallback leaves its reason behind; only the one after a start that closed while starting Vulkan
+    // also saves OpenGL in the settings, the others are for this run only.
+    if(ControlChannel *control = ControlChannel::Instance())
+        control->SendRenderer(render_backend == RenderBackend::OpenGL,
+                              pending_renderer_fallback_reason.isEmpty() ? 0
+                              : (settings->GetRenderBackend() == RenderBackend::OpenGL ? 2 : 1));
     struct pl_cache_params cache_params = {
         .log = placebo_log,
         .max_total_size = 10 << 20, // 10 MB
@@ -6447,6 +6460,19 @@ void QmlMainWindow::handleVulkanRendererFallback(const QString &title, const QSt
                                       Q_ARG(QString, title),
                                       Q_ARG(QString, message));
             backend->stopSession(false);
+        }
+
+        // fork addition (control pipe version 3, docs/control-pipe.md): a copy started from here is a
+        // process the other program did not start, and its pipe may take only the one it started. So it
+        // is told why this window closes, and it starts the next one itself. With no such program, or
+        // an older one, the copy is started as before.
+        if(ControlChannel *control = ControlChannel::Instance())
+        {
+            if(control->SendRendererLost(fallback_reason))
+            {
+                QTimer::singleShot(0, QGuiApplication::instance(), &QGuiApplication::quit);
+                return;
+            }
         }
 
         QProcess process;
