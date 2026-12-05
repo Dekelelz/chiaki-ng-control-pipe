@@ -24,6 +24,7 @@
 #include <QWebEngineCookieStore>
 #endif
 #include <QUrlQuery>
+#include <QRegularExpression> // fork addition
 #include <QMetaObject>
 #include <QtGlobal>
 #include <QGuiApplication>
@@ -961,7 +962,11 @@ void QmlBackend::controlPipeSignInWith(const QString &url_text)
     PSNAccountID *psnId = new PSNAccountID(settings, this);
     connect(psnId, &PSNAccountID::AccountIDResponse, this, &QmlBackend::updatePsnHosts);
     connect(psnId, &PSNAccountID::AccountIDError, this, [fail](const QString &, const QString &error) {
-        fail(error);
+        // Qt's words for a failed request hold the address that was asked, and the account request has
+        // the access token in that address: the other program is told why, never where
+        QString why = error;
+        why.replace(QRegularExpression(QStringLiteral("[A-Za-z][A-Za-z0-9+.-]*://\\S+")), QStringLiteral("<address>"));
+        fail(why);
     });
     connect(psnId, &PSNAccountID::AccountIDResponse, this, [this, control]() {
         qCInfo(chiakiGui) << "Control pipe: PSN sign-in done in the other program's window";

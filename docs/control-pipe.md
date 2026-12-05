@@ -79,7 +79,8 @@ Send a STATE when something changes, and again a few times a second while nothin
 | `0x89` | SIGNIN_URL | Version 2. `u8 part, u8 parts`, then up to 200 bytes: one part of the PSN sign-in address. Sent just before STAGE 2, and again with it after a HELLO. |
 
 **Stages:** 1 WINDOW (the window has shown its first picture, with either way of drawing), 2 SIGNIN
-(PSN sign-in is needed: show the address from SIGNIN_URL), 3 SIGNED_IN, 4 SIGNIN_FAILED (text: why),
+(PSN sign-in is needed: show the address from SIGNIN_URL), 3 SIGNED_IN, 4 SIGNIN_FAILED (text: why, with
+any web address in it replaced by `<address>`: the address of a failed PSN request can hold a token),
 5 LOOKING (the console list is showing and no PS5 was opened by itself; text: how many PS5s were found
 awake or in rest mode, `0` or `2` and up), 6 WAKING, 7 LINKING, 8 LINKED, 9 CONNECTING, 10 ERROR (text:
 the title and text this program showed). A program that doesn't know a stage number can ignore it.
