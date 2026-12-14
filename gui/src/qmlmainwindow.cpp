@@ -2449,6 +2449,74 @@ static const struct pl_hook *load_mpv_hook(pl_gpu gpu, const QString &path)
     return hook;
 }
 
+// fork addition (control pipe version 4, docs/control-pipe.md): the picture controls the other program asked
+// for, with their numbers filled in, or nullptr when there is nothing to draw. One pass over the finished
+// picture (gui/res/shaders/PictureControls.glsl), whatever the video preset and the upscaler are.
+const struct pl_hook *QmlMainWindow::pictureControls(const struct pl_color_space &target)
+{
+    ControlChannel *control = ControlChannel::Instance();
+    if (!control)
+        return nullptr;
+    const ControlChannel::PictureLook look = control->Picture();    // once per picture: it can change at any moment
+    picture_asked = look.on;
+    if (!look.on || !picture_hook)
+        return nullptr;
+    // A window drawn in linear light goes past 0 and 1 on purpose: the controls would cut that off
+    bool linear = target.transfer == PL_COLOR_TRC_LINEAR;
+#if PL_API_VER >= 362
+    linear = linear || target.transfer == PL_COLOR_TRC_SCRGB;
+#endif
+    if (linear)
+        return nullptr;
+    // On an HDR window "half" is far from the middle of the picture: the two curves stay out there
+    const bool curves = !pl_color_transfer_is_hdr(target.transfer);
+    for (int i = 0; i < picture_hook->num_parameters; i++) {
+        const struct pl_hook_par &par = picture_hook->parameters[i];
+        if (!strcmp(par.name, "pipe_sharpness"))
+            par.data->f = look.sharpness / 100.0f;
+        else if (!strcmp(par.name, "pipe_contrast"))
+            par.data->f = curves ? look.contrast / 50.0f : 0.0f;
+        else if (!strcmp(par.name, "pipe_colour"))
+            par.data->f = look.colour / 50.0f;
+        else if (!strcmp(par.name, "pipe_brightness"))
+            par.data->f = curves ? look.brightness / 50.0f : 0.0f;
+    }
+    return picture_hook;
+}
+
+// After a picture with video in it: the other program is told when the controls start or stop being drawn,
+// or can't be (libplacebo switches a shader off that fails on this PC's graphics card).
+void QmlMainWindow::pictureControlsDrawn(bool drawn)
+{
+    if (!ControlChannel::Instance())
+        return;
+    bool failed = false;
+    if (picture_hook) {
+        const struct pl_render_errors errors = pl_renderer_get_errors(placebo_renderer);
+        // a graphics card that can't draw into a picture of its own runs no shader hook at all
+        failed = (errors.errors & PL_RENDER_ERR_FBO) != 0;
+        for (int i = 0; i < errors.num_disabled_hooks; i++)
+            failed = failed || errors.disabled_hooks[i] == picture_hook->signature;
+        if (errors.num_disabled_hooks && !picture_asked) {        // off and on again is a new try
+            const uint64_t mine[] = { picture_hook->signature };
+            const struct pl_render_errors reset = { PL_RENDER_ERR_HOOKS, mine, 1 };
+            pl_renderer_reset_errors(placebo_renderer, &reset);
+        }
+    }
+    const int now = !picture_asked ? ControlChannel::PictureOff
+        : (drawn && !failed ? ControlChannel::PictureDrawn : ControlChannel::PictureRefused);
+    if (now == picture_told || (picture_told < 0 && now == ControlChannel::PictureOff))
+        return;
+    picture_told = now;
+    // from the window's own thread: the pipe must never hold up the drawing
+    QMetaObject::invokeMethod(this, [now]() {
+        qCInfo(chiakiGui) << "Control pipe: picture controls" << (now == ControlChannel::PictureDrawn ? "drawn"
+            : now == ControlChannel::PictureOff ? "off" : "can't be drawn");
+        if (ControlChannel *control = ControlChannel::Instance())
+            control->SendPicture(static_cast<uint8_t>(now));
+    }, Qt::QueuedConnection);
+}
+
 static bool uses_fsrcnnx(PlaceboUpscaler upscaler)
 {
     return upscaler == PlaceboUpscaler::FSRCNNX8 || upscaler == PlaceboUpscaler::FSRCNNX16;
@@ -2696,6 +2764,7 @@ QmlMainWindow::~QmlMainWindow()
     pl_mpv_user_shader_destroy(&fsr_hook);
     pl_mpv_user_shader_destroy(&fsrcnnx_hook_8);
     pl_mpv_user_shader_destroy(&fsrcnnx_hook_16);
+    pl_mpv_user_shader_destroy(&picture_hook);
     if (render_backend == RenderBackend::Vulkan) {
         pl_vulkan_destroy(&placebo_vulkan);
         pl_vk_inst_destroy(&placebo_vk_inst);
@@ -5353,6 +5422,8 @@ renderer_backend_ready:
     this->fsr_hook = load_mpv_hook(placeboGpu(), QStringLiteral(":/shaders/FSR.glsl"));
     this->fsrcnnx_hook_8 = load_mpv_hook(placeboGpu(), QStringLiteral(":/shaders/FSRCNNX_x2_8-0-4-1.glsl"));
     this->fsrcnnx_hook_16 = load_mpv_hook(placeboGpu(), QStringLiteral(":/shaders/FSRCNNX_x2_16-0-4-1.glsl"));
+    if (ControlChannel::Instance())     // fork addition (control pipe version 4)
+        this->picture_hook = load_mpv_hook(placeboGpu(), QStringLiteral(":/shaders/PictureControls.glsl"));
 
 
     switch (settings->GetPlaceboPreset()) {
@@ -7579,10 +7650,18 @@ void QmlMainWindow::render()
                                                fsr_hook, fsrcnnx_hook_8, fsrcnnx_hook_16);
         }
     }
-    const struct pl_hook *active_hooks[] = {fsrcnnx_hook};
-    if (fsrcnnx_hook) {
+    const struct pl_hook *active_hooks[] = {fsrcnnx_hook, nullptr};
+    // fork addition (control pipe version 4): the picture controls come last, after any upscaler
+    const struct pl_hook *picture_controls = pictureControls(target_frame.color);
+    if (picture_controls) {
+        active_hooks[fsrcnnx_hook ? 1 : 0] = picture_controls;
+        params.hooks = active_hooks;
+        params.num_hooks = fsrcnnx_hook ? 2 : 1;
+    } else if (fsrcnnx_hook) {
         params.hooks = active_hooks;
         params.num_hooks = 1;
+    }
+    if (fsrcnnx_hook) {
         switch (video_preset) {
         case VideoPreset::HighQualitySpatial:
             if (fsrcnnx_hook == fsr_hook)
@@ -7664,6 +7743,7 @@ void QmlMainWindow::render()
         schedulePostSwapchainRecreateRefresh();
         return;
     }
+    pictureControlsDrawn(picture_controls != nullptr);      // fork addition (control pipe version 4)
     {
         const qint64 render_after_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
         if (render_after_us >= render_call_begin_us) {

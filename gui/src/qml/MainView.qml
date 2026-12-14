@@ -45,10 +45,13 @@ Pane {
         {
             root.initialAsk = true;
             // fork addition: started by another program (--control-pipe), the PSN sign-in opens without the
-            // question (it finds and links the PS5), and the Steam question doesn't apply
+            // question (it finds and links the PS5), and the Steam question doesn't apply. Version 4: not when a
+            // PS5 is linked already, which plays on this network without it.
             if(Chiaki.controlPipe)
             {
-                if(!Chiaki.settings.psnRefreshToken || !Chiaki.settings.psnAuthToken || !Chiaki.settings.psnAuthTokenExpiry || !Chiaki.settings.psnAccountId)
+                if(Chiaki.controlPipeHasPs5())
+                    console.log("Control pipe: a PS5 is linked already, no PSN sign-in needed");
+                else if(!Chiaki.settings.psnRefreshToken || !Chiaki.settings.psnAuthToken || !Chiaki.settings.psnAuthTokenExpiry || !Chiaki.settings.psnAccountId)
                     root.showPSNTokenDialog(false);
             }
             else if(Chiaki.settings.addSteamShortcutAsk && (typeof Chiaki.createSteamShortcut === "function"))

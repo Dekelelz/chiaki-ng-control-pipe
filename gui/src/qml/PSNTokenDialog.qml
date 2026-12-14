@@ -450,6 +450,7 @@ DialogView {
                 if(ok)
                 {
                     Chiaki.settings.remotePlayAsk = false;
+                    root.controlPipeOpened = false;     // version 4: also when this screen came up for a PS5 that wasn't linked
                     root.showMainView();
                 }
                 else

@@ -465,6 +465,12 @@ private:
     const struct pl_hook *fsr_hook = nullptr;
     const struct pl_hook *fsrcnnx_hook_8 = nullptr;
     const struct pl_hook *fsrcnnx_hook_16 = nullptr;
+    // fork addition (control pipe version 4): the picture controls, the drawing thread's only
+    const struct pl_hook *pictureControls(const struct pl_color_space &target);
+    void pictureControlsDrawn(bool drawn);
+    const struct pl_hook *picture_hook = nullptr;
+    bool picture_asked = false;
+    int picture_told = -1;
 
     struct {
         PFN_vkGetDeviceProcAddr vkGetDeviceProcAddr;

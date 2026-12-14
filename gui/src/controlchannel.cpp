@@ -23,6 +23,8 @@ enum : uint8_t
 	MSG_STATE = 0x02,     // u16 buttons, u8 l2, u8 r2, i16 lx, i16 ly, i16 rx, i16 ry
 	MSG_BYE = 0x03,       // let go of everything
 	MSG_SIGNIN = 0x04,    // version 2: u8 part, u8 parts, then that part of PSN's redirect address
+	MSG_PICTURE = 0x05,   // version 4: u8 on, u8 sharpness, i8 contrast, i8 colour, i8 brightness
+	MSG_LINK = 0x06,      // version 4: 8 bytes account number, then the PS5's 8 numbers as ASCII digits
 	// to the other program
 	EVT_HELLO = 0x81,     // u8 version
 	EVT_STREAM = 0x82,    // u8 on, u8 reason, utf-8 text
@@ -34,11 +36,14 @@ enum : uint8_t
 	EVT_STAGE = 0x88,     // version 2: u8 stage, utf-8 text
 	EVT_SIGNIN_URL = 0x89, // version 2: u8 part, u8 parts, then that part of the PSN sign-in address
 	EVT_RENDERER = 0x8A,   // version 3: u8 way of drawing (1 Vulkan, 2 OpenGL), u8 chosen by this program itself (0 no, 1 for this run, 2 and saved)
-	EVT_RENDERER_LOST = 0x8B // version 3: utf-8 text, why Vulkan stopped working; this program closes after it
+	EVT_RENDERER_LOST = 0x8B, // version 3: utf-8 text, why Vulkan stopped working; this program closes after it
+	EVT_PICTURE = 0x8C     // version 4: u8 state of the picture controls (0 off, 1 drawn, 2 can't be drawn)
 };
 
 static const int SIGNIN_PART = 200;
 static const int SIGNIN_MAX_PARTS = 16;
+static const int LINK_ACCOUNT_SIZE = 8;
+static const int LINK_PIN_DIGITS = 8;
 
 static ControlChannel *g_instance = nullptr;
 
@@ -145,6 +150,29 @@ static void DecodeState(const uint8_t *p, ChiakiControllerState *out)
 	out->right_y = flip(axis(10));
 }
 
+// The five bytes of a PICTURE message, each inside its range, in one number
+static uint64_t PackPicture(const uint8_t *p)
+{
+	auto whole = [](uint8_t v) { return (uint64_t)(v > 100 ? 100 : v); };
+	auto around = [](uint8_t v) {
+		const int8_t s = (int8_t)v;
+		return (uint64_t)(uint8_t)(int8_t)(s < -50 ? -50 : (s > 50 ? 50 : s));
+	};
+	return (uint64_t)(p[0] ? 1 : 0) | whole(p[1]) << 8 | around(p[2]) << 16 | around(p[3]) << 24 | around(p[4]) << 32;
+}
+
+ControlChannel::PictureLook ControlChannel::Picture() const
+{
+	const uint64_t v = picture.load();
+	PictureLook look;
+	look.on = (v & 0xff) != 0;
+	look.sharpness = (int)(uint8_t)(v >> 8);
+	look.contrast = (int)(int8_t)(uint8_t)(v >> 16);
+	look.colour = (int)(int8_t)(uint8_t)(v >> 24);
+	look.brightness = (int)(int8_t)(uint8_t)(v >> 32);
+	return look;
+}
+
 void ControlChannel::HandleMessage(uint8_t type, const uint8_t *payload, size_t size)
 {
 	switch(type)
@@ -182,6 +210,25 @@ void ControlChannel::HandleMessage(uint8_t type, const uint8_t *payload, size_t 
 					signin_next = 0;
 					emit SignInReceived(url);
 				}
+			}
+			break;
+		case MSG_PICTURE:
+			if(size >= 5 && attached.load())
+				picture.store(PackPicture(payload));
+			break;
+		case MSG_LINK:
+			if(size == LINK_ACCOUNT_SIZE + LINK_PIN_DIGITS && attached.load())
+			{
+				uint pin = 0;
+				bool digits = true;
+				for(int i = 0; i < LINK_PIN_DIGITS; i++)
+				{
+					const uint8_t c = payload[LINK_ACCOUNT_SIZE + i];
+					digits = digits && c >= '0' && c <= '9';
+					pin = pin * 10 + (uint)(c - '0');
+				}
+				if(digits)
+					emit LinkReceived(QByteArray((const char *)payload, LINK_ACCOUNT_SIZE), pin);
 			}
 			break;
 		case MSG_STATE:
@@ -249,8 +296,9 @@ void ControlChannel::SendStage(uint8_t stage, const QString &text)
 		}
 		else
 		{
-			// the outcome of a sign-in is said every time: the other program waits for it
-			if(stage == last_stage && t == last_stage_text && stage != StageSignedIn && stage != StageSignInFailed)
+			// the outcome of a sign-in or a LINK is said every time: the other program waits for it
+			if(stage == last_stage && t == last_stage_text && stage != StageSignedIn && stage != StageSignInFailed
+				&& stage != StageLinkFailed)
 				return;
 			last_stage = stage;
 			last_stage_text = t;
@@ -291,6 +339,15 @@ bool ControlChannel::SendRendererLost(const QString &reason)
 	return Write(EVT_RENDERER_LOST, (const uint8_t *)t.constData(), (size_t)t.size());
 }
 
+void ControlChannel::SendPicture(uint8_t now)
+{
+	{
+		QMutexLocker locker(&stage_mutex);
+		picture_state = now;
+	}
+	Write(EVT_PICTURE, &now, 1);
+}
+
 void ControlChannel::WriteSignInUrl(const QByteArray &u)
 {
 	const int count = (int)((u.size() + SIGNIN_PART - 1) / SIGNIN_PART);
@@ -310,7 +367,7 @@ void ControlChannel::WriteSignInUrl(const QByteArray &u)
 void ControlChannel::TellAgain()
 {
 	bool shown;
-	int stage;
+	int stage, controls;
 	uint8_t drawn[2];
 	QByteArray text, url;
 	{
@@ -321,9 +378,15 @@ void ControlChannel::TellAgain()
 		url = signin_url;
 		drawn[0] = renderer_way;
 		drawn[1] = renderer_chose;
+		controls = picture_state;
 	}
 	if(drawn[0])
 		Write(EVT_RENDERER, drawn, sizeof(drawn));
+	if(controls >= 0)
+	{
+		const uint8_t p[1] = { (uint8_t)controls };
+		Write(EVT_PICTURE, p, 1);
+	}
 	if(shown)
 	{
 		const uint8_t p[1] = { (uint8_t)StageWindow };

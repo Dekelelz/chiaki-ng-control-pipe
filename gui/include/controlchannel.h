@@ -27,7 +27,7 @@ class ControlChannel : public QObject
 	Q_OBJECT
 
 	public:
-		static const uint8_t PROTOCOL_VERSION = 3;
+		static const uint8_t PROTOCOL_VERSION = 4;
 
 		// Version 2: where this program is, for the other program to guide the player (docs/control-pipe.md)
 		enum Stage : uint8_t
@@ -41,7 +41,25 @@ class ControlChannel : public QObject
 			StageLinking = 7,
 			StageLinked = 8,
 			StageConnecting = 9,
-			StageError = 10         // text: what this program showed
+			StageError = 10,        // text: what this program showed
+			StageLinkFailed = 11    // version 4: linking with the numbers from LINK didn't work; text: why
+		};
+
+		// Version 4: the picture controls the other program asked for. What the numbers mean, and how
+		// they are drawn: docs/control-pipe.md and gui/res/shaders/PictureControls.glsl.
+		struct PictureLook
+		{
+			bool on = false;
+			int sharpness = 0;      // 0 to 100
+			int contrast = 0;       // -50 to 50, as the two below
+			int colour = 0;
+			int brightness = 0;
+		};
+		enum PictureState : uint8_t
+		{
+			PictureOff = 0,         // nobody asked, or no picture yet
+			PictureDrawn = 1,
+			PictureRefused = 2      // this window can't draw them
 		};
 
 		// The one channel of this process, or nullptr when --control-pipe was not given.
@@ -57,6 +75,9 @@ class ControlChannel : public QObject
 		bool Attached() const { return attached.load(); }
 		// The version the other program said in its HELLO; 0 while nothing is attached.
 		uint8_t PeerVersion() const { return peer_version.load(); }
+		// Version 4. Read by the drawing thread before every picture. It stays when the other program leaves:
+		// the picture doesn't jump while a game is running.
+		PictureLook Picture() const;
 
 		// Reports to the other program. Safe from any thread; dropped while nothing is connected.
 		void SendStream(bool on, uint8_t reason, const QString &reason_str);
@@ -79,6 +100,9 @@ class ControlChannel : public QObject
 		// that said version 3 or more is told why, and starts the next one itself. Returns false when
 		// nobody was told (no peer, an older one, or the pipe is gone): the caller starts the copy as before.
 		bool SendRendererLost(const QString &reason);
+		// Version 4. Whether the picture controls are drawn. Said when it changes, and again when the
+		// other program (re)attaches.
+		void SendPicture(uint8_t picture_state);
 
 	signals:
 		// The state changed (or the other program left). Emitted from the channel's own thread:
@@ -89,6 +113,9 @@ class ControlChannel : public QObject
 		// Version 2: the other program's window caught PSN's redirect after the player signed in there.
 		// From the channel's own thread: connect with Qt::QueuedConnection.
 		void SignInReceived(const QString &url);
+		// Version 4: link the PS5 that shows its Link Device page, with the account's number (8 bytes, as
+		// Remote Play writes it) and the 8 numbers the PS5 shows. Same thread, same kind of connection.
+		void LinkReceived(const QByteArray &account_id, uint pin);
 
 	private:
 		explicit ControlChannel(const QString &pipe_name);
@@ -106,13 +133,15 @@ class ControlChannel : public QObject
 		std::atomic<uint8_t> peer_version{0};
 		QByteArray signin_parts;     // the channel's thread only
 		int signin_next = 0;
-		QMutex stage_mutex;          // guards the six below
+		std::atomic<uint64_t> picture{0};     // PictureLook in one piece: read while it is written
+		QMutex stage_mutex;          // guards the seven below
 		int last_stage = -1;
 		QByteArray last_stage_text;
 		bool window_shown = false;
 		QByteArray signin_url;
 		uint8_t renderer_way = 0;    // 0 until the window knows, then 1 Vulkan or 2 OpenGL
 		uint8_t renderer_chose = 0;  // see SendRenderer
+		int picture_state = -1;      // -1 until there was something to say about it
 		std::atomic<bool> stop{false};
 		std::thread thread;
 

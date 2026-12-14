@@ -37,10 +37,12 @@ of payload. Numbers are little endian. A side that meets a type it doesn't know 
 
 | Type | Name | Payload |
 |---|---|---|
-| `0x01` | HELLO | `u8 version` (this document is version 3). Send it first; state is ignored until it arrives. |
+| `0x01` | HELLO | `u8 version` (this document is version 4). Send it first; state is ignored until it arrives. |
 | `0x02` | STATE | `u16 buttons, u8 l2, u8 r2, i16 left_x, i16 left_y, i16 right_x, i16 right_y` (12 bytes) |
 | `0x03` | BYE | none. Lets go of everything; the connection may stay open. |
 | `0x04` | SIGNIN | Version 2. `u8 part, u8 parts`, then up to 200 bytes: one part of the address PSN's sign-in page redirected to (it starts with `https://remoteplay.dl.playstation.net/remoteplay/redirect`). Parts in order from 0; a part out of order throws the parts so far away. |
+| `0x05` | PICTURE | Version 4. `u8 on, u8 sharpness (0 to 100), i8 contrast, i8 colour, i8 brightness (each -50 to 50)`: the picture controls, see below. Send it after HELLO and whenever it changes. |
+| `0x06` | LINK | Version 4. 8 bytes: the PSN account's number, little endian (what Remote Play programs write in base64 as the "Account-ID"), then the 8 numbers the PS5 shows under Link Device, as ASCII digits. Links that PS5 to this PC, see below. |
 
 **Buttons** use the common XInput bit layout, with the two bits that layout leaves free used for
 the two buttons only a PlayStation controller has:
@@ -79,13 +81,15 @@ Send a STATE when something changes, and again a few times a second while nothin
 | `0x89` | SIGNIN_URL | Version 2. `u8 part, u8 parts`, then up to 200 bytes: one part of the PSN sign-in address. Sent just before STAGE 2, and again with it after a HELLO. |
 | `0x8A` | RENDERER | Version 3. `u8 way` (1 = Vulkan, 2 = OpenGL), `u8 chose` (0 = OpenGL was asked for or is the saved setting, 1 = this program chose OpenGL by itself for this run only, 2 = it chose OpenGL by itself and saved it; see below). Sent once the window knows how it draws, which is before its first picture, and again after every HELLO. |
 | `0x8B` | RENDERER_LOST | Version 3, and only to a program whose HELLO said version 3 or more. UTF-8 text (up to 200 bytes): why Vulkan stopped working. This program closes after it and starts no copy of itself; see below. |
+| `0x8C` | PICTURE | Version 4. `u8 state`: 1 = the picture controls are being drawn, 2 = this window can't draw them, 0 = off. Sent when that changes while a stream is shown, and again after a HELLO. |
 
 **Stages:** 1 WINDOW (the window has shown its first picture, with either way of drawing), 2 SIGNIN
 (PSN sign-in is needed: show the address from SIGNIN_URL), 3 SIGNED_IN, 4 SIGNIN_FAILED (text: why, with
 any web address in it replaced by `<address>`: the address of a failed PSN request can hold a token),
 5 LOOKING (the console list is showing and no PS5 was opened by itself; text: how many PS5s were found
 awake or in rest mode, `0` or `2` and up), 6 WAKING, 7 LINKING, 8 LINKED, 9 CONNECTING, 10 ERROR (text:
-the title and text this program showed). A program that doesn't know a stage number can ignore it.
+the title and text this program showed), 11 LINK_FAILED (version 4; text: why LINK didn't work, as the
+registration said it). A program that doesn't know a stage number can ignore it.
 
 ## Version 2: the sign-in in the other program's window
 
@@ -130,6 +134,40 @@ was starting Vulkan. The other program's player never sees those settings, so:
   OpenGL by itself. RENDERER says the same, the reason is in the log, and the dialog's advice (Settings >
   Video) is not for a player whose other program decides the way of drawing at every start.
 
+## Version 4: the picture controls
+
+chiaki-ng has many settings for how it draws, in its own menus. The other program's player never sees those,
+so PICTURE offers four plain ones, drawn in one pass over the finished picture at the size of the window
+(`gui/res/shaders/PictureControls.glsl`), whatever video preset and upscaler are chosen. None of this
+program's own settings is read or changed for it. Every control at 0 gives the picture back unchanged, and black
+stays black and white stays white. With `v` the number divided by 50:
+
+- **sharpness**: AMD's RCAS sharpening on the picture's brightness, at sharpness/100 of its full strength, and
+  up to half of that where it finds noise instead of an edge.
+- **contrast**: each colour channel `c` moves by `0.7 * v` of the way to `smoothstep(0, 1, c)`.
+- **brightness**: each channel becomes `c ^ (2 ^ (-0.6 * v))`.
+- **colour**: the distance from grey grows or shrinks by `0.8 * v`; above 0, colours that are strong already get less.
+
+On a window drawn in HDR only sharpness and colour are used, and on one drawn in linear light none of them.
+When libplacebo can't run the shader on this PC's graphics card it goes on without it, and PICTURE says 2.
+
+## Version 4: linking a PS5 without a PSN sign-in
+
+A PS5 links a new device with two things: the 8 numbers it shows under Settings > System > Remote Play >
+Link Device, and the number of the account that is signed in on it. The PSN sign-in finds the second by itself.
+A player who would rather not sign in can give both to the other program, which sends them in LINK. This
+program then registers the PS5 exactly as its Register Console screen does: at the one PS5 found awake on this
+network, or, when none or several were found, at whichever answers (only a PS5 that shows its Link Device page
+does). It says STAGE 7, then 8 and opens that PS5, or 11 with the reason. LINK can be sent at any time while no
+stream runs; a second one while the first is still running is ignored. The account's number is used for this
+and not kept, and it is not written to the log. How the other program learns it is its own business: this
+program asks nobody for it.
+
+Two things follow when this program was started with `--control-pipe`. With a PS5 already linked to this PC, the
+PSN sign-in isn't asked for at the start, as playing on the same network doesn't need it. And opening a PS5 that
+isn't linked, with no PSN sign-in saved, brings up the sign-in screen (on which the other program can offer
+both ways) and not the form that asks for an account number.
+
 ## What it does not do
 
 It does not record, replay or generate input by itself, it does not read the game, and it changes
@@ -154,7 +192,7 @@ its own name, `chiaki-ng-control-pipe`, instead of chiaki-ng's. A chiaki-ng inst
 computer is never read or changed, and a console has to be registered once for this program too.
 
 Started with `--control-pipe`, the console list asks fewer questions, because one click in the other
-program already meant "play": when no PSN sign-in is saved, the PSN sign-in opens straight away instead
+program already meant "play": when no PSN sign-in is saved and no PS5 is linked yet, the PSN sign-in opens straight away instead
 of the "Would you like to connect to PSN?" question (the Steam shortcut question isn't shown), and once
 per run, when exactly one PS5 is found on this network (awake or in rest mode), it is opened as a
 double-click would open it: connected, woken from rest mode first, or linked if it isn't yet. With two
@@ -177,8 +215,9 @@ pull request #935.
 ## Licence
 
 Like the rest of chiaki-ng: AGPL-3.0-only with the OpenSSL exception (`COPYING`). The code of this
-addition is in `gui/include/controlchannel.h` and `gui/src/controlchannel.cpp`, with small hooks
+addition is in `gui/include/controlchannel.h`, `gui/src/controlchannel.cpp` and
+`gui/res/shaders/PictureControls.glsl` (its sharpening is AMD's, under the MIT licence printed in that file), with small hooks
 in `gui/src/main.cpp`, `gui/src/streamsession.cpp`, `gui/include/streamsession.h`,
-`gui/src/qmlbackend.cpp`, `gui/include/qmlbackend.h`, `gui/src/qmlmainwindow.cpp`, `gui/src/qml/Main.qml`,
+`gui/src/qmlbackend.cpp`, `gui/include/qmlbackend.h`, `gui/src/qmlmainwindow.cpp`, `gui/include/qmlmainwindow.h`, `gui/src/qml/Main.qml`,
 `gui/src/qml/MainView.qml`, `gui/src/qml/PSNTokenDialog.qml` and `gui/src/qml/RegistDialog.qml`, each marked
 "fork addition".

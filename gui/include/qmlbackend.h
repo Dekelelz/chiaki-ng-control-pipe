@@ -206,6 +206,7 @@ public:
     Q_INVOKABLE QString openPsnLink();
     // fork addition (control pipe v2, docs/control-pipe.md)
     Q_INVOKABLE void controlPipeAskSignIn();
+    Q_INVOKABLE bool controlPipeHasPs5() const;      // fork addition (control pipe version 4)
     Q_INVOKABLE void controlPipeStage(int stage, const QString &text);
     Q_INVOKABLE QString openPlaceboOptionsLink();
     Q_INVOKABLE void initPsnAuth(const QUrl &url, const QJSValue &callback);
@@ -262,6 +263,7 @@ signals:
     // fork addition (control pipe v2)
     void controlPipeSignInChanged();
     void controlPipeSignInDone(bool ok, const QString &message);
+    void controlPipeLinkDone();     // version 4
 
 private:
     struct DisplayServer {
@@ -283,6 +285,8 @@ private:
 
     DisplayServer displayServerAt(int index) const;
     void controlPipeSignInWith(const QString &url);   // fork addition (control pipe v2)
+    void controlPipeLinkWith(const QByteArray &account_id, uint pin);     // fork addition (control pipe version 4)
+    bool control_pipe_linking = false;
     bool sendWakeup(const DisplayServer &server);
     bool sendWakeup(const QString &host, const QByteArray &regist_key, bool ps5);
     void updateControllers();

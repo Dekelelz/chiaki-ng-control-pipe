@@ -299,6 +299,7 @@ QmlBackend::QmlBackend(Settings *settings, QmlMainWindow *window)
     {
         connect(control, &ControlChannel::PeerChanged, this, &QmlBackend::controlPipeSignInChanged, Qt::QueuedConnection);
         connect(control, &ControlChannel::SignInReceived, this, &QmlBackend::controlPipeSignInWith, Qt::QueuedConnection);
+        connect(control, &ControlChannel::LinkReceived, this, &QmlBackend::controlPipeLinkWith, Qt::QueuedConnection);
         connect(this, &QmlBackend::error, this, [control](const QString &title, const QString &text) {
             control->SendStage(ControlChannel::StageError, title + ": " + text);
         });
@@ -976,6 +977,79 @@ void QmlBackend::controlPipeSignInWith(const QString &url_text)
     connect(psnId, &PSNAccountID::Finished, psnId, &QObject::deleteLater);
     psnId->GetPsnAccountId(code);
     emit psnTokenChanged();
+}
+
+// fork addition (control pipe version 4): is a PS5 linked to this PC already? Then it can be played on this
+// network without any PSN sign-in, and none is asked for at a start.
+bool QmlBackend::controlPipeHasPs5() const
+{
+    for (const auto &host : settings->GetRegisteredHosts()) {
+        if (chiaki_target_is_ps5(host.GetTarget()))
+            return true;
+    }
+    return false;
+}
+
+// fork addition (control pipe version 4): the other program asked the player for the 8 numbers on the PS5's
+// Link Device page and knows the account's number. The same registration as the Register Console screen.
+void QmlBackend::controlPipeLinkWith(const QByteArray &account_id, uint pin)
+{
+    ControlChannel *control = ControlChannel::Instance();
+    if (!control || control_pipe_linking || account_id.size() != CHIAKI_PSN_ACCOUNT_ID_SIZE)
+        return;     // one at a time: the one that runs says how it went
+    if (session) {
+        control->SendStage(ControlChannel::StageLinkFailed, QString("A stream is running"));
+        return;
+    }
+    // One PS5 that is on: that one. None or several: ask everybody on the network, as only a PS5 that shows
+    // its Link Device page answers the search.
+    QString address;
+    int found = 0;
+    for (const auto &host : discovery_manager.GetHosts()) {
+        if (host.ps5 && host.state == CHIAKI_DISCOVERY_HOST_STATE_READY) {
+            address = host.host_addr;
+            found++;
+        }
+    }
+    const bool everybody = found != 1;
+    const QByteArray to = everybody ? QByteArray("255.255.255.255") : address.toUtf8();
+    qCInfo(chiakiGui) << "Control pipe: linking a PS5 with the numbers from the other program," << found << "found that are on";
+
+    ChiakiRegistInfo info = {};
+    info.target = CHIAKI_TARGET_PS5_1;
+    info.host = to.constData();
+    info.broadcast = everybody;
+    info.pin = pin;
+    memcpy(info.psn_account_id, account_id.constData(), CHIAKI_PSN_ACCOUNT_ID_SIZE);
+
+    control_pipe_linking = true;
+    control->SendStage(ControlChannel::StageLinking);
+    auto why = std::make_shared<QString>();
+    auto answered = std::make_shared<bool>(false);
+    const auto didnt_link = [this, control, why, answered]() {
+        if (*answered)
+            return;
+        *answered = true;
+        control_pipe_linking = false;
+        control->SendStage(ControlChannel::StageLinkFailed, *why);
+    };
+    auto regist = new QmlRegist(info, settings->GetLogLevelMask(), this);
+    connect(regist, &QmlRegist::log, this, [why](ChiakiLogLevel level, const QString &msg) {
+        // the last error says the most (the console's own reason, if it gave one), but for the two that only
+        // say it is over
+        if (level == CHIAKI_LOG_ERROR && !msg.startsWith(QLatin1String("Regist eventually failed"))
+            && !msg.startsWith(QLatin1String("Regist search failed")))
+            *why = msg;
+    });
+    connect(regist, &QmlRegist::failed, this, didnt_link);
+    connect(regist, &QmlRegist::success, this, [this, answered](const RegisteredHost &host) {
+        *answered = true;
+        control_pipe_linking = false;
+        settings->AddRegisteredHost(host);
+        emit controlPipeLinkDone();
+    });
+    // Each step of a registration gives up after 3 seconds. One that could not even start says nothing at all.
+    QTimer::singleShot(30000, this, didnt_link);
 }
 
 void QmlBackend::psnCancel(bool stop_thread)

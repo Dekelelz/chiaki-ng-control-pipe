@@ -34,8 +34,9 @@ cat > "$pkg_dir/MODIFIED-VERSION.txt" <<EOF
 This is a modified version of chiaki-ng, not the official chiaki-ng.
 
 The change: started with --control-pipe <name>, it takes controller input from another program
-on the same PC through a local named pipe (the message format is in docs/control-pipe.md in the
-source). Without that option it behaves like chiaki-ng. Please don't report problems with this
+on the same PC through a local named pipe, and that program can also sign in or link a PS5 for the
+player and set sharpness, contrast, colour and brightness of the picture (the message format is in
+docs/control-pipe.md in the source). Without that option it behaves like chiaki-ng. Please don't report problems with this
 build to the chiaki-ng project.
 
 Licence: GNU Affero General Public License, version 3 only, with the OpenSSL exception
@@ -147,6 +148,17 @@ done
 if [[ -d "$repo_root/hidapi" ]]; then
     tar --force-local --exclude=.git --exclude=build -czf "$sources_dir/hidapi-$(git -C "$repo_root/hidapi" rev-parse HEAD).tar.gz" -C "$repo_root" hidapi
 fi
+# the shaders inside the program: their licence text is the head of each file
+shaders="$repo_root/gui/res/shaders"
+for s in FSR PictureControls FSRCNNX_x2_8-0-4-1; do
+    mkdir -p "$pkg_dir/licenses/shaders"
+    sed -n '/^\/\//!q;/^\/\/!/q;p' "$shaders/$s.glsl" > "$pkg_dir/licenses/shaders/$s.txt"
+done
+{
+    echo "- FidelityFX Super Resolution 1.0.2 (FSR.glsl by agyild, and the sharpening in PictureControls.glsl):"
+    echo "  Advanced Micro Devices, Inc., licence: MIT (licenses/shaders/)"
+    echo "- FSRCNNX x2 by igv, licence: LGPL-3.0-or-later (licenses/shaders/)"
+} >> "$notices"
 # this program's own source, exactly this build (also on its repository page)
 git -C "$repo_root" archive --format=tar.gz --prefix="chiaki-ng-control-pipe/" HEAD > "$sources_dir/chiaki-ng-control-pipe-$(git -C "$repo_root" rev-parse --short=7 HEAD).tar.gz"
 

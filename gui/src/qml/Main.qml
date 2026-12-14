@@ -559,8 +559,22 @@ Item {
             errorHideTimer.start();
         }
 
+        // fork addition (control pipe version 4): linked with the numbers the other program sent
+        function onControlPipeLinkDone() {
+            root.controlPipeLinked();
+            if(Chiaki.session)      // another console was opened by hand meanwhile: leave its picture alone
+                return;
+            root.controlPipeOpened = false;
+            Chiaki.settings.remotePlayAsk = false;
+            root.showMainView();
+        }
+
         function onRegistDialogRequested(host, ps5, duid) {
-            if(!duid)
+            // fork addition (control pipe version 4): a PS5 that isn't linked, and no PSN sign-in: the screen on
+            // which the other program offers both ways, not the form that asks for an account number
+            if(!duid && ps5 && Chiaki.controlPipeSignIn && !Chiaki.settings.psnAuthToken)
+                root.showPSNTokenDialog(false);
+            else if(!duid)
                 showRegistDialog(host, ps5);
             else
             {
