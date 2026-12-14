@@ -27,7 +27,7 @@ class ControlChannel : public QObject
 	Q_OBJECT
 
 	public:
-		static const uint8_t PROTOCOL_VERSION = 4;
+		static const uint8_t PROTOCOL_VERSION = 5;
 
 		// Version 2: where this program is, for the other program to guide the player (docs/control-pipe.md)
 		enum Stage : uint8_t
@@ -45,7 +45,7 @@ class ControlChannel : public QObject
 			StageLinkFailed = 11    // version 4: linking with the numbers from LINK didn't work; text: why
 		};
 
-		// Version 4: the picture controls the other program asked for. What the numbers mean, and how
+		// Versions 4 and 5: the picture controls the other program asked for. What the numbers mean, and how
 		// they are drawn: docs/control-pipe.md and gui/res/shaders/PictureControls.glsl.
 		struct PictureLook
 		{
@@ -54,6 +54,12 @@ class ControlChannel : public QObject
 			int contrast = 0;       // -50 to 50, as the two below
 			int colour = 0;
 			int brightness = 0;
+			int shadows = 0;        // version 5, from here down
+			int highlights = 0;
+			int warmth = 0;
+			int tint = 0;
+			int dark = 0;           // the colour of the dark parts
+			int bright = 0;         // the colour of the bright parts
 		};
 		enum PictureState : uint8_t
 		{
@@ -133,7 +139,8 @@ class ControlChannel : public QObject
 		std::atomic<uint8_t> peer_version{0};
 		QByteArray signin_parts;     // the channel's thread only
 		int signin_next = 0;
-		std::atomic<uint64_t> picture{0};     // PictureLook in one piece: read while it is written
+		mutable QMutex picture_mutex;         // held for a copy only: the drawing thread waits for it
+		PictureLook picture;
 		QMutex stage_mutex;          // guards the seven below
 		int last_stage = -1;
 		QByteArray last_stage_text;

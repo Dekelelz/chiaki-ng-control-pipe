@@ -23,7 +23,8 @@ enum : uint8_t
 	MSG_STATE = 0x02,     // u16 buttons, u8 l2, u8 r2, i16 lx, i16 ly, i16 rx, i16 ry
 	MSG_BYE = 0x03,       // let go of everything
 	MSG_SIGNIN = 0x04,    // version 2: u8 part, u8 parts, then that part of PSN's redirect address
-	MSG_PICTURE = 0x05,   // version 4: u8 on, u8 sharpness, i8 contrast, i8 colour, i8 brightness
+	MSG_PICTURE = 0x05,   // version 4: u8 on, u8 sharpness, i8 contrast, i8 colour, i8 brightness; version 5 adds
+	                      // i8 shadows, i8 highlights, i8 warmth, i8 tint, i8 dark parts' colour, i8 bright parts' colour
 	MSG_LINK = 0x06,      // version 4: 8 bytes account number, then the PS5's 8 numbers as ASCII digits
 	// to the other program
 	EVT_HELLO = 0x81,     // u8 version
@@ -150,27 +151,32 @@ static void DecodeState(const uint8_t *p, ChiakiControllerState *out)
 	out->right_y = flip(axis(10));
 }
 
-// The five bytes of a PICTURE message, each inside its range, in one number
-static uint64_t PackPicture(const uint8_t *p)
+// The numbers of a PICTURE message, each inside its range. What an older program doesn't send stays 0.
+static ControlChannel::PictureLook DecodePicture(const uint8_t *p, size_t size)
 {
-	auto whole = [](uint8_t v) { return (uint64_t)(v > 100 ? 100 : v); };
-	auto around = [](uint8_t v) {
-		const int8_t s = (int8_t)v;
-		return (uint64_t)(uint8_t)(int8_t)(s < -50 ? -50 : (s > 50 ? 50 : s));
+	auto around = [p, size](size_t at) {
+		const int v = at < size ? (int)(int8_t)p[at] : 0;
+		return v < -50 ? -50 : (v > 50 ? 50 : v);
 	};
-	return (uint64_t)(p[0] ? 1 : 0) | whole(p[1]) << 8 | around(p[2]) << 16 | around(p[3]) << 24 | around(p[4]) << 32;
+	ControlChannel::PictureLook look;
+	look.on = p[0] != 0;
+	look.sharpness = p[1] > 100 ? 100 : (int)p[1];
+	look.contrast = around(2);
+	look.colour = around(3);
+	look.brightness = around(4);
+	look.shadows = around(5);
+	look.highlights = around(6);
+	look.warmth = around(7);
+	look.tint = around(8);
+	look.dark = around(9);
+	look.bright = around(10);
+	return look;
 }
 
 ControlChannel::PictureLook ControlChannel::Picture() const
 {
-	const uint64_t v = picture.load();
-	PictureLook look;
-	look.on = (v & 0xff) != 0;
-	look.sharpness = (int)(uint8_t)(v >> 8);
-	look.contrast = (int)(int8_t)(uint8_t)(v >> 16);
-	look.colour = (int)(int8_t)(uint8_t)(v >> 24);
-	look.brightness = (int)(int8_t)(uint8_t)(v >> 32);
-	return look;
+	QMutexLocker lock(&picture_mutex);
+	return picture;
 }
 
 void ControlChannel::HandleMessage(uint8_t type, const uint8_t *payload, size_t size)
@@ -214,7 +220,11 @@ void ControlChannel::HandleMessage(uint8_t type, const uint8_t *payload, size_t 
 			break;
 		case MSG_PICTURE:
 			if(size >= 5 && attached.load())
-				picture.store(PackPicture(payload));
+			{
+				const PictureLook look = DecodePicture(payload, size);
+				QMutexLocker lock(&picture_mutex);
+				picture = look;
+			}
 			break;
 		case MSG_LINK:
 			if(size == LINK_ACCOUNT_SIZE + LINK_PIN_DIGITS && attached.load())

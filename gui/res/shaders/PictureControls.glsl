@@ -1,5 +1,5 @@
 // Not part of upstream chiaki-ng. Added in the chiaki-ng-control-pipe fork on 2026-12-14.
-// The picture controls of the control pipe, version 4: what the four numbers mean is written in
+// The picture controls of the control pipe, versions 4 and 5: what the ten numbers mean is written in
 // docs/control-pipe.md. One pass on the finished picture, at the size of the window, before the dither.
 //
 // The sharpening is RCAS from AMD's FidelityFX FSR 1.0.2 (as FSR.glsl next to this file), run here on the
@@ -53,6 +53,48 @@
 //!MAXIMUM 1.0
 0.0
 
+//!PARAM pipe_shadows
+//!DESC Dark parts darker or lighter, -1 to 1
+//!TYPE DYNAMIC float
+//!MINIMUM -1.0
+//!MAXIMUM 1.0
+0.0
+
+//!PARAM pipe_highlights
+//!DESC Bright parts darker or lighter, -1 to 1
+//!TYPE DYNAMIC float
+//!MINIMUM -1.0
+//!MAXIMUM 1.0
+0.0
+
+//!PARAM pipe_warmth
+//!DESC Colder or warmer, -1 to 1
+//!TYPE DYNAMIC float
+//!MINIMUM -1.0
+//!MAXIMUM 1.0
+0.0
+
+//!PARAM pipe_tint
+//!DESC Greener or pinker, -1 to 1
+//!TYPE DYNAMIC float
+//!MINIMUM -1.0
+//!MAXIMUM 1.0
+0.0
+
+//!PARAM pipe_dark
+//!DESC Dark parts colder or warmer, -1 to 1
+//!TYPE DYNAMIC float
+//!MINIMUM -1.0
+//!MAXIMUM 1.0
+0.0
+
+//!PARAM pipe_bright
+//!DESC Bright parts colder or warmer, -1 to 1
+//!TYPE DYNAMIC float
+//!MINIMUM -1.0
+//!MAXIMUM 1.0
+0.0
+
 //!HOOK OUTPUT
 //!BIND HOOKED
 //!DESC Control pipe: picture controls
@@ -63,6 +105,25 @@ const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
 
 float ring(vec2 off) {
 	return dot(clamp(HOOKED_texOff(off).rgb, 0.0, 1.0), LUMA);
+}
+
+// More of a channel by the part a, less of it the nearer it is to full: 0 stays 0, 1 stays 1, nothing is cut off
+float more(float c, float a) {
+	return c * (1.0 + a) / (1.0 + c * a);
+}
+
+// a above 0: towards orange, below 0: towards blue
+vec3 temperature(vec3 c, float a) {
+	if (a > 0.0)
+		return vec3(more(c.r, a), c.g * (1.0 - 0.4 * a), c.b * (1.0 - a));
+	return vec3(c.r * (1.0 + a), c.g * (1.0 + 0.2 * a), more(c.b, -a));
+}
+
+// t above 0: towards pink, below 0: towards green
+vec3 tinted(vec3 c, float t) {
+	if (t > 0.0)
+		return vec3(more(c.r, 0.12 * t), c.g * (1.0 - 0.2 * t), more(c.b, 0.12 * t));
+	return vec3(c.r * (1.0 + 0.15 * t), more(c.g, -0.2 * t), c.b * (1.0 + 0.15 * t));
 }
 
 vec4 hook() {
@@ -89,7 +150,17 @@ vec4 hook() {
 		rgb = clamp(rgb + (sharp - e), 0.0, 1.0);
 	}
 
-	// black stays black and white stays white in both curves
+	// the colour of the light: of the whole picture, and of its dark and its bright parts
+	float light = smoothstep(0.2, 0.8, dot(rgb, LUMA));
+	rgb = temperature(rgb, clamp(0.3 * (pipe_warmth + mix(1.5 * pipe_dark, pipe_bright, light)), -0.7, 0.7));
+	rgb = tinted(rgb, pipe_tint);
+
+	// black stays black and white stays white in all four curves, and none of them ever goes back
+	rgb = clamp(rgb, 0.0, 1.0);
+	vec3 left = 1.0 - rgb;
+	rgb += pipe_shadows * (pipe_shadows > 0.0 ? 1.8 : 0.9) * rgb * left * left * left;
+	rgb += pipe_highlights * (pipe_highlights > 0.0 ? 0.9 : 1.8) * rgb * rgb * rgb * (1.0 - rgb);
+	rgb = clamp(rgb, 0.0, 1.0);
 	rgb = mix(rgb, smoothstep(0.0, 1.0, rgb), 0.7 * pipe_contrast);
 	rgb = pow(rgb, vec3(exp2(-0.6 * pipe_brightness)));
 

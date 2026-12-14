@@ -2468,18 +2468,26 @@ const struct pl_hook *QmlMainWindow::pictureControls(const struct pl_color_space
 #endif
     if (linear)
         return nullptr;
-    // On an HDR window "half" is far from the middle of the picture: the two curves stay out there
-    const bool curves = !pl_color_transfer_is_hdr(target.transfer);
+    // On an HDR window "half" is far from the middle of the picture: only sharpness and colour are used there
+    const float sdr = pl_color_transfer_is_hdr(target.transfer) ? 0.0f : 1.0f;
+    const struct { const char *name; float value; } numbers[] = {
+        { "pipe_sharpness", look.sharpness / 100.0f },
+        { "pipe_colour", look.colour / 50.0f },
+        { "pipe_contrast", sdr * look.contrast / 50.0f },
+        { "pipe_brightness", sdr * look.brightness / 50.0f },
+        { "pipe_shadows", sdr * look.shadows / 50.0f },
+        { "pipe_highlights", sdr * look.highlights / 50.0f },
+        { "pipe_warmth", sdr * look.warmth / 50.0f },
+        { "pipe_tint", sdr * look.tint / 50.0f },
+        { "pipe_dark", sdr * look.dark / 50.0f },
+        { "pipe_bright", sdr * look.bright / 50.0f },
+    };
     for (int i = 0; i < picture_hook->num_parameters; i++) {
         const struct pl_hook_par &par = picture_hook->parameters[i];
-        if (!strcmp(par.name, "pipe_sharpness"))
-            par.data->f = look.sharpness / 100.0f;
-        else if (!strcmp(par.name, "pipe_contrast"))
-            par.data->f = curves ? look.contrast / 50.0f : 0.0f;
-        else if (!strcmp(par.name, "pipe_colour"))
-            par.data->f = look.colour / 50.0f;
-        else if (!strcmp(par.name, "pipe_brightness"))
-            par.data->f = curves ? look.brightness / 50.0f : 0.0f;
+        for (const auto &number : numbers) {
+            if (!strcmp(par.name, number.name))
+                par.data->f = number.value;
+        }
     }
     return picture_hook;
 }

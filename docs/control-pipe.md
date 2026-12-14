@@ -37,11 +37,11 @@ of payload. Numbers are little endian. A side that meets a type it doesn't know 
 
 | Type | Name | Payload |
 |---|---|---|
-| `0x01` | HELLO | `u8 version` (this document is version 4). Send it first; state is ignored until it arrives. |
+| `0x01` | HELLO | `u8 version` (this document is version 5). Send it first; state is ignored until it arrives. |
 | `0x02` | STATE | `u16 buttons, u8 l2, u8 r2, i16 left_x, i16 left_y, i16 right_x, i16 right_y` (12 bytes) |
 | `0x03` | BYE | none. Lets go of everything; the connection may stay open. |
 | `0x04` | SIGNIN | Version 2. `u8 part, u8 parts`, then up to 200 bytes: one part of the address PSN's sign-in page redirected to (it starts with `https://remoteplay.dl.playstation.net/remoteplay/redirect`). Parts in order from 0; a part out of order throws the parts so far away. |
-| `0x05` | PICTURE | Version 4. `u8 on, u8 sharpness (0 to 100), i8 contrast, i8 colour, i8 brightness (each -50 to 50)`: the picture controls, see below. Send it after HELLO and whenever it changes. |
+| `0x05` | PICTURE | Version 4. `u8 on, u8 sharpness (0 to 100), i8 contrast, i8 colour, i8 brightness (each -50 to 50)`, and since version 5 also `i8 shadows, i8 highlights, i8 warmth, i8 tint, i8 dark, i8 bright` (each -50 to 50; not sent = 0): the picture controls, see below. Send it after HELLO and whenever it changes. |
 | `0x06` | LINK | Version 4. 8 bytes: the PSN account's number, little endian (what Remote Play programs write in base64 as the "Account-ID"), then the 8 numbers the PS5 shows under Link Device, as ASCII digits. Links that PS5 to this PC, see below. |
 
 **Buttons** use the common XInput bit layout, with the two bits that layout leaves free used for
@@ -134,16 +134,25 @@ was starting Vulkan. The other program's player never sees those settings, so:
   OpenGL by itself. RENDERER says the same, the reason is in the log, and the dialog's advice (Settings >
   Video) is not for a player whose other program decides the way of drawing at every start.
 
-## Version 4: the picture controls
+## Versions 4 and 5: the picture controls
 
 chiaki-ng has many settings for how it draws, in its own menus. The other program's player never sees those,
-so PICTURE offers four plain ones, drawn in one pass over the finished picture at the size of the window
+so PICTURE offers ten plain ones, drawn in one pass over the finished picture at the size of the window
 (`gui/res/shaders/PictureControls.glsl`), whatever video preset and upscaler are chosen. None of this
 program's own settings is read or changed for it. Every control at 0 gives the picture back unchanged, and black
-stays black and white stays white. With `v` the number divided by 50:
+stays black. With `v` the number divided by 50, in the order they are drawn:
 
 - **sharpness**: AMD's RCAS sharpening on the picture's brightness, at sharpness/100 of its full strength, and
   up to half of that where it finds noise instead of an edge.
+- **warmth**, **dark**, **bright** (version 5): the colour of the light, above 0 towards orange and below 0 towards blue. With
+  `s = smoothstep(0.2, 0.8, luma)`, the strength is `a = 0.3 * (warmth + 1.5 * dark * (1 - s) + bright * s)`, at most 0.7 either way.
+  Orange: red goes up by `c * (1 + a) / (1 + c * a)`, green is multiplied by `1 - 0.4 * a` and blue by `1 - a`. Blue, with `a` as a
+  positive number: blue goes up the same way, green is multiplied by `1 - 0.2 * a` and red by `1 - a`. So white gets the colour of the
+  light, and nothing is cut off.
+- **tint** (version 5): above 0 towards pink: red and blue go up by the same curve with `0.12 * v`, green is multiplied by `1 - 0.2 * v`.
+  Below 0 towards green, with `v` as a positive number: green goes up with `0.2 * v`, red and blue are multiplied by `1 - 0.15 * v`.
+- **shadows** (version 5): each channel becomes `c + k * v * c * (1 - c) ^ 3`, with `k` 1.8 above 0 and 0.9 below.
+- **highlights** (version 5): `c + k * v * c ^ 3 * (1 - c)`, with `k` 0.9 above 0 and 1.8 below.
 - **contrast**: each colour channel `c` moves by `0.7 * v` of the way to `smoothstep(0, 1, c)`.
 - **brightness**: each channel becomes `c ^ (2 ^ (-0.6 * v))`.
 - **colour**: the distance from grey grows or shrinks by `0.8 * v`; above 0, colours that are strong already get less.
